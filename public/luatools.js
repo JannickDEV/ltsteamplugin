@@ -1870,6 +1870,13 @@
                       : lt("No updates available.");
                   ShowLuaToolsAlert("LuaTools", msg);
                 } catch (_) {}
+              }).catch(function (err) {
+                // Without this a backend error left the click with no feedback at all.
+                ShowLuaToolsAlert(
+                  "LuaTools",
+                  lt("Could not check for updates.") +
+                    (err && err.message ? " " + err.message : ""),
+                );
               });
             } catch (_) {}
           });

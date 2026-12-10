@@ -39,7 +39,51 @@ local function backend_request(method, path, body)
     if not response then
         return cjson.encode({ success = false, error = tostring(err or "request failed") })
     end
-    return response.body
+    -- Millennium hands a string return to the page as parsed JSON when it parses, and as a
+    -- bare string when it doesn't; every call site JSON.parse()s it, so a non-JSON body (an
+    -- HTML error page, an empty 404) would throw there instead of reporting an error.
+    local body = response.body or ""
+    local ok = pcall(cjson.decode, body)
+    if not ok then
+        return cjson.encode({
+            success = false,
+            error = "LuaTools app returned HTTP " .. tostring(response.status or "?"),
+        })
+    end
+    return body
+end
+
+-- ── Start a program or URL without blocking ───────────────────────────────────
+-- utils.exec reads the command's stdout pipe until EOF. A program started with cmd's
+-- `start` inherits that pipe's write end, so utils.exec('start "" "LuaTools.exe"') does
+-- not return until LuaTools.exe exits — and the Lua host, which runs one call at a time,
+-- stops answering every RPC meanwhile. PowerShell's Start-Process goes through
+-- ShellExecute, which inherits no handles, so powershell exits and the pipe closes.
+
+local function ps_quote(value)
+    return "'" .. tostring(value):gsub("'", "''") .. "'"
+end
+
+local function shell_start(target, args)
+    -- target and args end up inside a double-quoted cmd argument: refuse anything cmd
+    -- would read as the end of the quotes or as a %variable%.
+    if tostring(target):find('["%%\r\n]') or (args and tostring(args):find('["%%\r\n]')) then
+        logger.warn("Refusing to start " .. tostring(target) .. ": unsupported characters")
+        return false
+    end
+    local ps = "Start-Process -FilePath " .. ps_quote(target)
+    if args and args ~= "" then
+        ps = ps .. " -ArgumentList " .. ps_quote(args)
+    end
+    local _, err = m_utils.exec(
+        'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command "'
+        .. ps .. '"'
+    )
+    if err then
+        logger.warn("Failed to start " .. tostring(target) .. ": " .. tostring(err))
+        return false
+    end
+    return true
 end
 
 -- ── Ensure the app is running ──────────────────────────────────────────────────
@@ -63,10 +107,9 @@ local function ensure_backend_running()
         return
     end
 
-    -- `start` launches detached and returns immediately; utils.exec only blocks on
-    -- that, not on LuaTools.exe itself.
-    m_utils.exec('start "" "' .. exe_path .. '" --minimized')
-    logger.log("Launched LuaTools backend: " .. exe_path)
+    if shell_start(exe_path, "--minimized") then
+        logger.log("Launched LuaTools backend: " .. exe_path)
+    end
 end
 
 -- ── RPC handlers (must be GLOBAL functions — Millennium looks these up by name) ─
@@ -119,6 +162,34 @@ function OpenFix(appid)
     return backend_request("POST", "/open/fix/" .. tostring(appid))
 end
 
+-- The Discord button and the SteamDB right-click in the loaded-apps list. Only plain
+-- http(s) links, so a page can't hand this a local path or a command line.
+function OpenExternalUrl(url)
+    if type(url) == "table" then url = url.url end
+    url = tostring(url or "")
+    if not url:match("^https?://[%w%-%._~:/%?#%[%]@!%$&'%(%)%*%+,;=]+$") then
+        return cjson.encode({ success = false, error = "Invalid URL" })
+    end
+    return cjson.encode({ success = shell_start(url) })
+end
+
+-- "Check for updates" in the LuaTools menu. Updates are the LuaTools app's job, so open
+-- its settings page, where it checks for them, and tell the user that is where to look.
+function CheckForUpdatesNow()
+    local result = backend_request("POST", "/open/settings")
+    local ok, decoded = pcall(cjson.decode, result)
+    if ok and type(decoded) == "table" and decoded.success == false then
+        return cjson.encode({
+            success = false,
+            message = "Could not reach the LuaTools app. Start it to check for updates.",
+        })
+    end
+    return cjson.encode({
+        success = true,
+        message = "Updates are handled by the LuaTools app. It has been opened so you can check there.",
+    })
+end
+
 -- "Games added since last Steam restart" popup: read the list, then dismiss it.
 function ReadLoadedApps()
     return backend_request("GET", "/loaded-apps")
@@ -165,10 +236,12 @@ end
 
 local function on_load()
     logger.log("LuaTools injector stub loading (millennium " .. tostring(millennium.version()) .. ")")
-    ensure_backend_running()
     copy_webkit_files()
     inject_webkit_files()
+    -- Report ready before probing for the app: the probe can take its full 2 s timeout
+    -- when the app isn't running, and Steam shouldn't wait on that.
     millennium.ready()
+    ensure_backend_running()
 end
 
 local function on_unload()
