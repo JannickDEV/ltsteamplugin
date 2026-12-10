@@ -1867,7 +1867,10 @@
                   const msg =
                     payload && payload.message
                       ? String(payload.message)
-                      : lt("No updates available.");
+                      : payload && payload.success === false
+                        ? lt("Could not check for updates.") +
+                          (payload.error ? " " + String(payload.error) : "")
+                        : lt("No updates available.");
                   ShowLuaToolsAlert("LuaTools", msg);
                 } catch (_) {}
               }).catch(function (err) {

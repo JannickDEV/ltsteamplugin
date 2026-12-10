@@ -53,7 +53,7 @@ local function backend_request(method, path, body)
     return body
 end
 
--- ── Start a program or URL without blocking ───────────────────────────────────
+-- ── Start a program without blocking ──────────────────────────────────────────
 -- utils.exec reads the command's stdout pipe until EOF. A program started with cmd's
 -- `start` inherits that pipe's write end, so utils.exec('start "" "LuaTools.exe"') does
 -- not return until LuaTools.exe exits — and the Lua host, which runs one call at a time,
@@ -162,32 +162,17 @@ function OpenFix(appid)
     return backend_request("POST", "/open/fix/" .. tostring(appid))
 end
 
--- The Discord button and the SteamDB right-click in the loaded-apps list. Only plain
--- http(s) links, so a page can't hand this a local path or a command line.
+-- The Discord button and the SteamDB right-click in the loaded-apps list, and "Check for
+-- updates" in the LuaTools menu. The app owns both (its /open-url only opens http(s) links;
+-- /check-updates runs the same app + plugin update flow as when Steam opens), and its own
+-- CDP bridge maps these names to the same endpoints.
 function OpenExternalUrl(url)
     if type(url) == "table" then url = url.url end
-    url = tostring(url or "")
-    if not url:match("^https?://[%w%-%._~:/%?#%[%]@!%$&'%(%)%*%+,;=]+$") then
-        return cjson.encode({ success = false, error = "Invalid URL" })
-    end
-    return cjson.encode({ success = shell_start(url) })
+    return backend_request("POST", "/open-url", { url = tostring(url or "") })
 end
 
--- "Check for updates" in the LuaTools menu. Updates are the LuaTools app's job, so open
--- its settings page, where it checks for them, and tell the user that is where to look.
 function CheckForUpdatesNow()
-    local result = backend_request("POST", "/open/settings")
-    local ok, decoded = pcall(cjson.decode, result)
-    if ok and type(decoded) == "table" and decoded.success == false then
-        return cjson.encode({
-            success = false,
-            message = "Could not reach the LuaTools app. Start it to check for updates.",
-        })
-    end
-    return cjson.encode({
-        success = true,
-        message = "Updates are handled by the LuaTools app. It has been opened so you can check there.",
-    })
+    return backend_request("POST", "/check-updates", {})
 end
 
 -- "Games added since last Steam restart" popup: read the list, then dismiss it.
